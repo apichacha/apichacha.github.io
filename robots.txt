@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://apichacha.github.io/sitemap.xml

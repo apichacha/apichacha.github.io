@@ -1,0 +1,74 @@
+name: API查查 Pages
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 1,5,9,13 * * *' # 09:37, 13:37, 17:37, 21:37 Asia/Shanghai
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: apichacha-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'apichacha/apichacha.github.io'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Reject tracked private inputs before syncing
+        run: node scripts/pages.mjs
+      - name: Refresh the snapshot on every trigger, including pushes
+        env:
+          EXPORT_DATA_API_KEY: ${{ secrets.EXPORT_DATA_API_KEY }}
+        run: node scripts/sync.mjs
+      - name: Build and check pages, data freshness and referral links
+        id: verify
+        run: |
+          node scripts/build.mjs
+          node --test scripts/*.test.mjs
+          node scripts/verify.mjs
+          node scripts/check-freshness.mjs
+          cd dist
+          echo "digest=$(sha256sum index.html sitemap.xml assets/lookup.json | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: publish
+      - name: Verify public homepage, sitemap and search index against this build
+        env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
+        run: |
+          set -eo pipefail
+          for attempt in {1..8}; do
+            if actual=$(for file in index.html sitemap.xml assets/lookup.json; do
+              curl -fsSL --max-time 15 "https://apichacha.github.io/${file#index.html}?check=$GITHUB_RUN_ID-$attempt" | sha256sum | sed "s|  -$|  $file|" || exit 1
+            done | sha256sum | cut -d' ' -f1) && [[ "$actual" == "$EXPECTED" ]]; then
+              echo "Verified API查查 $actual"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo '::error::Public API查查 pages do not match the verified build'
+          exit 1
